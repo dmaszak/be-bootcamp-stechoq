@@ -219,6 +219,73 @@ export const IngestError = sequelize.define('IngestError', {
   userId: { type: DataTypes.INTEGER },
 }, { ...common, tableName: 'ingest_errors', updatedAt: false });
 
+// ---------------------------------------------------------------------------
+// P9: hasil layanan OEE (services/oee.service.js). Detik dan pcs adalah
+// masukan computeOee; rasio pecahan 0–1 adalah keluarannya.
+// ---------------------------------------------------------------------------
+
+const ratio = (name) => ({ ...decimal(name), type: DataTypes.DECIMAL(8, 4) });
+const kpiAttributes = {
+  availableSec: decimal('availableSec', 12),
+  downtimeSec: decimal('downtimeSec', 12),
+  operatingSec: decimal('operatingSec', 12),
+  availability: ratio('availability'),
+  performance: ratio('performance'),
+  quality: ratio('quality'),
+  oee: ratio('oee'),
+  efficiency: ratio('efficiency'),
+  insufficientData: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+};
+const totalAttributes = {
+  shiftSec: decimal('shiftSec', 12),
+  scheduledBreakSec: decimal('scheduledBreakSec', 12),
+  actualBreakSec: decimal('actualBreakSec', 12),
+  abnormalitySec: decimal('abnormalitySec', 12),
+  setupSec: decimal('setupSec', 12),
+  // Rata-rata berbobot actual di oee_daily (shift dengan CT berbeda)
+  plannedCtSec: { ...decimal('plannedCtSec'), type: DataTypes.DECIMAL(10, 4) },
+  actual: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  ng: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  planQty: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+};
+
+// Satu jam satu sesi; unik (shift_session_id, hour_start)
+export const OeeHourly = sequelize.define('OeeHourly', {
+  id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
+  machineId: { type: DataTypes.INTEGER, allowNull: false },
+  shiftSessionId: { type: DataTypes.INTEGER, allowNull: false },
+  hourStart: { type: DataTypes.DATE, allowNull: false },
+  workSec: decimal('workSec', 12),
+  actual: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  ng: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  setupSec: decimal('setupSec', 12),
+  abnormalitySec: decimal('abnormalitySec', 12),
+  breakSec: decimal('breakSec', 12),
+  plan: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  ...kpiAttributes,
+}, { ...common, tableName: 'oee_hourly' });
+
+// KPI final satu sesi; lockedAt terisi = terkunci
+export const OeeShift = sequelize.define('OeeShift', {
+  id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
+  shiftSessionId: { type: DataTypes.INTEGER, allowNull: false, unique: true },
+  machineId: { type: DataTypes.INTEGER, allowNull: false },
+  productionDate: { type: DataTypes.DATEONLY, allowNull: false },
+  ...totalAttributes,
+  ...kpiAttributes,
+  lockedAt: { type: DataTypes.DATE, allowNull: false },
+}, { ...common, tableName: 'oee_shift' });
+
+// KPI per mesin per tanggal produksi; unik (machine_id, production_date)
+export const OeeDaily = sequelize.define('OeeDaily', {
+  id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
+  machineId: { type: DataTypes.INTEGER, allowNull: false },
+  productionDate: { type: DataTypes.DATEONLY, allowNull: false },
+  shiftCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  ...totalAttributes,
+  ...kpiAttributes,
+}, { ...common, tableName: 'oee_daily' });
+
 export const RefreshToken = sequelize.define('RefreshToken', {
   id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
   userId: { type: DataTypes.INTEGER, allowNull: false },
@@ -266,6 +333,9 @@ ShiftSession.hasMany(DefectLog, { foreignKey: 'shiftSessionId', as: 'defectLogs'
 DowntimeLog.belongsTo(Abnormality, { foreignKey: 'abnormalityId', as: 'abnormality' });
 DowntimeLog.belongsTo(ProductionSetup, { foreignKey: 'productionSetupId', as: 'productionSetup' });
 DefectLog.belongsTo(Defect, { foreignKey: 'defectId', as: 'defect' });
+
+ShiftSession.hasOne(OeeShift, { foreignKey: 'shiftSessionId', as: 'oee' });
+OeeShift.belongsTo(ShiftSession, { foreignKey: 'shiftSessionId', as: 'shiftSession' });
 
 RefreshToken.belongsTo(User, { foreignKey: 'userId' });
 

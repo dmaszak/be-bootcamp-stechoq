@@ -8,7 +8,7 @@ Starter FE (`dashboard-starter`) sudah ditulis untuk BE dengan kontrak `docs/KON
 2. Di repo FE, isi `.env`: `VITE_API_URL=http://localhost:3000`, lalu `pnpm dev` (bukan `pnpm dev:all`, karena itu juga menyalakan API tiruan di port 3000).
 3. Login dengan akun uji, kata sandi `password123`: `admin@contoh.id`, `supervisor@contoh.id`, `operator@contoh.id`, `display@contoh.id`.
 
-Sejak P6, BE ini juga melayani rencana bulanan, aksi work order, sesi shift, dan Socket.IO `/production` (`join`, `shoot`). Sejak P7: event `state` (abnormality, break, dandori), `POST /shift-sessions/:id/defects` (input NG), dan `ng` + `totals` di ack `join` dan detail sesi untuk memulihkan Playground. Yang belum ada (P8–P10): namespace `/andon` dan laporan. Halaman Andon live dan Analitik masih butuh API tiruan.
+Sejak P6, BE ini juga melayani rencana bulanan, aksi work order, sesi shift, dan Socket.IO `/production` (`join`, `shoot`). Sejak P7: event `state` (abnormality, break, dandori), `POST /shift-sessions/:id/defects` (input NG), dan `ng` + `totals` di ack `join` dan detail sesi untuk memulihkan Playground. Sejak P9: namespace `/andon` untuk layar Andon (bagian [Namespace `/andon`](#namespace-andon-p9) di bawah). Yang belum ada (P10): laporan; halaman Analitik masih butuh API tiruan.
 
 Socket.IO tersambung langsung ke `VITE_API_URL` (tidak lewat proxy Vite), jadi origin FE harus ada di `CORS_ORIGIN` BE.
 
@@ -130,3 +130,63 @@ Di produksi, cookie `SameSite=Lax` hanya terkirim bila FE dan API berada di situ
 ```
 
 dan isi `VITE_API_URL` dengan domain FE sendiri.
+
+## Namespace `/andon` (P9)
+
+Izin `andon:read` (Display, Supervisor, Admin). Akun tanpa izin ditolak di handshake: `connect_error` dengan `err.message === 'FORBIDDEN'`. Token habis: `TOKEN_EXPIRED`, sama dengan `/production`.
+
+| Arah | Event | Isi |
+| --- | --- | --- |
+| klien → server | `andon:subscribe` | kode mesin (string), misalnya `'MC-01'`; huruf kecil diterima. Ack keadaan penuh, atau `{ ok: false, error: { code, message } }` dengan `MACHINE_NOT_FOUND`, `VALIDATION_ERROR`, `INTERNAL_ERROR` |
+| server → klien | `andon:change` `type: 'cycle'` | `output`, `lastCtSec`, `occurredAt`, `serverTime` |
+| server → klien | `andon:change` `type: 'state'` | `state`, `since`, `serverTime` (juga saat start/finish shift dan WO dibatalkan saat berjalan) |
+| server → klien | `andon:change` `type: 'hourly'` | `rows` (bentuk sama dengan `hourly` keadaan penuh), `downtimeSec`, `planning`; dari cron 5 menit dan seketika setelah input NG |
+| server → klien | `andon:change` `type: 'connection'` | `isConnected`: Playground mesin itu tersambung atau tidak |
+| server → semua layar | `alert:line` | `machineCode`, `machineName`, `abnormalityCode`, `abnormalityName`, `since`, `serverTime` |
+
+Setiap `andon:change` juga membawa `machineCode`. Satu socket melanggan satu mesin (room `andon:<kode>`): subscribe ke mesin lain mengeluarkan socket dari room sebelumnya.
+
+Keadaan penuh (ack sukses):
+
+```json
+{
+  "ok": true,
+  "machine": { "code": "MC-01", "name": "Press 01", "line": "Line A" },
+  "workOrder": { "number": "PROD-20261214-0003", "partNumber": "P-001", "partName": "Cover A", "plannedQty": 1200, "plannedCtSec": 12, "plannedDandoriMin": 30 },
+  "output": 431,
+  "lastCtSec": 12.4,
+  "state": { "state": "STOP", "since": "2026-12-14T02:10:00.000Z", "abnormality": { "id": 1, "code": "AB-01", "name": "Mold bermasalah", "since": "2026-12-14T02:10:00.000Z" } },
+  "isConnected": true,
+  "downtimeSec": 900,
+  "hourly": [
+    { "hourStart": "2026-12-14T00:00:00.000Z", "planQty": 120, "actualQty": 90, "ngQty": 2,
+      "setupSec": 0, "abnormalitySec": 360, "oee": 0.7333, "availability": 0.9, "performance": 0.8333,
+      "quality": 0.9778, "insufficientData": false }
+  ],
+  "planning": {
+    "teiji": "2026-12-14T08:00:00.000Z",
+    "segments": [
+      { "row": "daily", "start": "2026-12-14T00:00:00.000Z", "end": "2026-12-14T00:30:00.000Z", "kind": "setup" },
+      { "row": "actual", "start": "2026-12-14T02:10:00.000Z", "kind": "abnormality" }
+    ]
+  },
+  "serverTime": "2026-12-14T03:10:00.000Z"
+}
+```
+
+Perbedaan dengan usulan di modul FE P09:
+
+| Hal | Usulan FE | BE ini |
+| --- | --- | --- |
+| Ack sukses | keadaan penuh tanpa `ok` | ditambah `ok: true` (sama dengan ack `/production`). Pemeriksaan `res.ok === false` di FE tetap benar |
+| `machine` | `{ code, name }` | ditambah `line` |
+| `workOrder` | `number, partNumber, partName, plannedQty, plannedCtSec` | sama, ditambah `plannedDandoriMin`; `null` bila tidak ada sesi berjalan ("Mesin idle") |
+| `state.abnormality` | `null` atau objek | `{ id, code, name, since }` saat `STOP`, selain itu `null` |
+| `hourly[]` | `hourStart, planQty, actualQty, ngQty, oee` | sama, ditambah `setupSec` (dandori) dan `abnormalitySec` (line stop) dari modul BE P9, serta `availability`, `performance`, `quality`, `insufficientData`. Rasio pecahan 0–1. `insufficientData: true` = ada pembagi nol (misalnya jam tanpa Shoot), rasionya 0: tampilkan `-` |
+| `hourly` change | `rows` | ditambah `downtimeSec` dan `planning`, agar total downtime dan segmen idle ikut segar. Terapkan bila ada |
+| `alert:line` | `machineCode, abnormalityName` | ditambah `machineName`, `abnormalityCode`, `since` |
+| Segmen `planning` | `{ row, start, end, kind }` | sama; segmen realisasi yang berjalan tidak punya `end`. `kind`: `production`, `setup`, `break`, `idle`, `abnormality` |
+
+Cakupan angka adalah sesi shift yang sedang berjalan (satu WO di satu mesin). Semua KPI dihitung BE (`computeOee`); FE hanya memformat. Rumus, kamus aturan, dan aturan grafik Planning ada di README bagian P9.
+
+Rencana per jam (`planQty`) = (detik kerja sesi di jam itu − break di jam itu) ÷ CT rencana, dibulatkan ke bawah, jadi jam pertama dan jam berjalan lebih kecil dari jam penuh. `downtimeSec` di keadaan penuh = abnormality + dandori + kelebihan break di atas jadwal shift.

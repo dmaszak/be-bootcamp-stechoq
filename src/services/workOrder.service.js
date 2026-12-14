@@ -7,6 +7,8 @@ import { WO_ACTIONS, WO_STATUS_LABELS } from '../constants.js';
 import { AppError, parsePagination, parseWith } from '../utils/helpers.js';
 import { workOrderCreateSchema, workOrderGenerateSchema, reasonSchema } from '../validators/index.js';
 import { closeSessionLogs } from './machineState.js';
+import * as oeeService from './oee.service.js';
+import { publishState } from './andon.service.js';
 
 // RBAC menjawab "boleh membaca work order?". Fungsi di sini menjawab
 // pertanyaan berikutnya: "work order yang mana?" (filter baris).
@@ -217,7 +219,8 @@ export async function transition(actor, permissions, id, action, body) {
   const rule = WO_ACTIONS[action];
   const { reason } = parseWith(reasonSchema, body);
 
-  return sequelize.transaction(async (transaction) => {
+  let closedSession = null;
+  const updated = await sequelize.transaction(async (transaction) => {
     // FOR UPDATE: dua Supervisor yang menekan bersamaan diproses bergiliran;
     // yang kedua melihat status baru dan mendapat INVALID_TRANSITION
     const row = await findVisible(actor, permissions, id, { transaction, lock: transaction.LOCK.UPDATE });
@@ -241,8 +244,16 @@ export async function transition(actor, permissions, id, action, body) {
       if (open) {
         await open.update({ finishedAt: now, state: 'IDLE', stateSince: now }, { transaction });
         await closeSessionLogs(open.id, now, { transaction });
+        // Sama dengan finish shift: KPI sesi dikunci (P9)
+        await oeeService.lockShift(open, { transaction });
+        closedSession = open;
       }
     }
     return reload(row.id, { transaction });
   });
+  // Layar Andon mesin itu kembali "Mesin idle" (setelah COMMIT)
+  if (closedSession) {
+    publishState({ machineId: closedSession.machineId, state: 'IDLE', since: closedSession.stateSince });
+  }
+  return updated;
 }

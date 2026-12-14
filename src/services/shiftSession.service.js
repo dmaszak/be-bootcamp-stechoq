@@ -3,6 +3,8 @@ import { sequelize, ShiftSession, WorkOrder, Defect, DefectLog } from '../models
 import * as userRepo from '../repositories/user.repository.js';
 import * as workOrderService from './workOrder.service.js';
 import { openFirstLog, closeSessionLogs, sessionTotals } from './machineState.js';
+import * as oeeService from './oee.service.js';
+import { publishState as publishAndonState, publishHourly } from './andon.service.js';
 import { WO_STATUS_LABELS } from '../constants.js';
 import { AppError, parsePagination, parseWith } from '../utils/helpers.js';
 import { startSessionSchema, defectReportSchema } from '../validators/index.js';
@@ -46,11 +48,16 @@ async function machineBusy(machineId, transaction) {
     open ? { shiftSessionId: open.id } : null);
 }
 
+/** Layar Andon diberi tahu setelah COMMIT; keadaan penuh berikutnya memuat WO/sesi baru. */
+const publishState = (session) => publishAndonState({
+  machineId: session.machineId, state: session.state, since: session.stateSince,
+});
+
 export async function start(actor, body) {
   const { workOrderId } = parseWith(startSessionSchema, body);
 
   try {
-    return await sequelize.transaction(async (transaction) => {
+    const started = await sequelize.transaction(async (transaction) => {
       const machineIds = await userRepo.findMachineIds(actor.sub, { transaction });
       const workOrder = await WorkOrder.findOne({
         where: { id: workOrderId, machineId: machineIds }, transaction, lock: transaction.LOCK.UPDATE,
@@ -79,6 +86,8 @@ export async function start(actor, body) {
       await workOrderService.recordHistory(workOrder, { action: 'START', fromStatus: 'APPROVED', userId: actor.sub }, { transaction });
       return present(session, { transaction });
     });
+    publishState(started);
+    return started;
   } catch (err) {
     // Dua start shift bersamaan di mesin yang sama: indeks unik sesi terbuka
     // per mesin menolak yang kedua
@@ -91,7 +100,7 @@ export async function start(actor, body) {
 }
 
 export async function finish(actor, id) {
-  return sequelize.transaction(async (transaction) => {
+  const finished = await sequelize.transaction(async (transaction) => {
     const session = await findOwn(actor.sub, id, { transaction, lock: transaction.LOCK.UPDATE });
     if (session.finishedAt) throw sessionClosed();
 
@@ -99,6 +108,9 @@ export async function finish(actor, id) {
     const now = new Date();
     await session.update({ finishedAt: now, state: 'IDLE', stateSince: now }, { transaction });
     await closeSessionLogs(session.id, now, { transaction });
+    // KPI final dikunci di transaksi yang sama (P9): oee_hourly terakhir,
+    // oee_shift dengan locked_at, oee_daily tanggal produksi itu
+    await oeeService.lockShift(session, { transaction });
 
     const workOrder = await WorkOrder.findByPk(session.workOrderId, { transaction, lock: transaction.LOCK.UPDATE });
     if (workOrder.status === 'IN_PROGRESS') {
@@ -107,6 +119,8 @@ export async function finish(actor, id) {
     }
     return present(session, { transaction });
   });
+  publishState(finished);
+  return finished;
 }
 
 export async function getById(actor, id) {
@@ -137,9 +151,11 @@ export async function list(actor, query = {}) {
 export async function reportDefect(actor, id, body) {
   const { defectId, qty, note } = parseWith(defectReportSchema, body);
 
-  return sequelize.transaction(async (transaction) => {
+  let machineId;
+  const reported = await sequelize.transaction(async (transaction) => {
     const session = await findOwn(actor.sub, id, { transaction, lock: transaction.LOCK.UPDATE });
     if (session.finishedAt) throw sessionClosed();
+    machineId = session.machineId;
 
     const defect = await Defect.findOne({ where: { id: defectId, isActive: true }, attributes: ['id', 'code', 'name'], transaction });
     if (!defect) {
@@ -163,6 +179,10 @@ export async function reportDefect(actor, id, body) {
       ngTotal: ng + qty, defect: defect.get({ plain: true }),
     };
   });
+  // NG mengubah kolom NG dan Quality di tabel per jam Andon: kirim seketika,
+  // tanpa menunggu cron
+  publishHourly(machineId);
+  return reported;
 }
 
 // ---------------------------------------------------------------------------

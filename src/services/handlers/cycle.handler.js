@@ -2,6 +2,7 @@ import { Op, UniqueConstraintError } from 'sequelize';
 import { sequelize, ProductionCycle, MachineStateLog } from '../../models/index.js';
 import { lockOpenSession, eventTime, stateLabel } from '../machineState.js';
 import { AppError } from '../../utils/helpers.js';
+import { publishCycle } from '../andon.service.js';
 
 // Event `shoot` (P7, menggantikan recordShoot P6).
 //   { messageId, shiftSessionId, occurredAt } → { output }   atau   { output, duplicate: true }
@@ -14,6 +15,9 @@ import { AppError } from '../../utils/helpers.js';
 //     dibaca lewat view v_cycle_ct, bukan disimpan di sini.
 //   - output disimpan di shift_sessions dan selalu sama dengan COUNT(*)
 //     production_cycles sesi itu.
+//   - Setelah COMMIT, Shoot baru dikirim ke layar Andon (P9) seketika:
+//     output mutlak + CT aktual terakhir, tanpa menunggu cron. Kiriman ulang
+//     tidak dikirim lagi. Pengiriman tidak ditunggu, jadi ack tidak melambat.
 
 export async function findDuplicate(msg, { transaction } = {}) {
   const existing = await ProductionCycle.findOne({ where: { messageId: msg.messageId }, attributes: ['outputAfter'], transaction });
@@ -21,6 +25,14 @@ export async function findDuplicate(msg, { transaction } = {}) {
 }
 
 export default async function handleCycle(machineId, msg) {
+  const result = await saveCycle(machineId, msg);
+  if (!result.duplicate) {
+    publishCycle({ machineId, shiftSessionId: msg.shiftSessionId, output: result.output, occurredAt: msg.occurredAt });
+  }
+  return result;
+}
+
+async function saveCycle(machineId, msg) {
   try {
     return await sequelize.transaction(async (transaction) => {
       const session = await lockOpenSession(msg.shiftSessionId, transaction);

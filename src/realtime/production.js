@@ -5,6 +5,7 @@ import * as shiftSessionService from '../services/shiftSession.service.js';
 import * as schemas from '../services/handlers/schemas.js';
 import handleCycle, { findDuplicate as findCycle } from '../services/handlers/cycle.handler.js';
 import handleState, { findDuplicate as findState } from '../services/handlers/state.handler.js';
+import { publishConnection } from '../services/andon.service.js';
 import { AppError } from '../utils/helpers.js';
 import { requirePermission } from './socketAuth.js';
 
@@ -44,6 +45,9 @@ import { requirePermission } from './socketAuth.js';
  * Room hilang saat koneksi putus, jadi Playground mengirim join setiap kali
  * tersambung. Saat socket terakhir di room `machine:<id>` putus, mesin
  * ditandai terputus di machine_connections.
+ *
+ * Layar Andon (P9): handler shoot dan state mengirim perubahan sendiri
+ * setelah menyimpan; join dan disconnect di sini mengirim status koneksi.
  */
 
 const handlers = {
@@ -104,6 +108,7 @@ export default function setupProduction(io) {
         await socket.join([`session:${session.id}`, `machine:${session.machineId}`]);
         socket.data.joinedMachines.add(session.machineId);
         await connectionRepo.markConnected(session.machineId);
+        publishConnection({ machineId: session.machineId, isConnected: true });
         return shiftSessionService.joinInfo(session);
       }, { log: false });
       if (typeof ack === 'function') ack(result);
@@ -134,7 +139,10 @@ export default function setupProduction(io) {
       for (const machineId of socket.data.joinedMachines) {
         try {
           const remaining = await nsp.in(`machine:${machineId}`).fetchSockets();
-          if (remaining.length === 0) await connectionRepo.markDisconnected(machineId);
+          if (remaining.length === 0) {
+            await connectionRepo.markDisconnected(machineId);
+            publishConnection({ machineId, isConnected: false });
+          }
         } catch (err) {
           console.error('[production] disconnect', err);
         }

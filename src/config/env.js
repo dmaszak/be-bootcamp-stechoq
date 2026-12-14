@@ -30,6 +30,9 @@ const config = {
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean),
+  // Cron agregasi OEE per jam (P9). Hanya boleh berjalan di satu instance:
+  // OEE_CRON=off di instance lain
+  oeeCron: process.env.OEE_CRON !== 'off',
 };
 
 export default config;

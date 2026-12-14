@@ -2,6 +2,7 @@ import { UniqueConstraintError } from 'sequelize';
 import { sequelize, MachineStateLog, DowntimeLog, Abnormality, ProductionSetup } from '../../models/index.js';
 import { RULES, lockOpenSession, eventTime, closeOpenDowntime, stateLabel } from '../machineState.js';
 import { AppError } from '../../utils/helpers.js';
+import { publishState } from '../andon.service.js';
 
 // Event `state` (P7): abnormality, break, dandori mulai/selesai.
 //   { messageId, shiftSessionId, event, occurredAt, abnormalityId?, productionSetupId? }
@@ -9,6 +10,9 @@ import { AppError } from '../../utils/helpers.js';
 //
 // Seluruh perubahan satu transaksi; baris sesi dan log yang sedang terbuka
 // dikunci, sehingga dua event yang datang hampir bersamaan tidak sama-sama lolos.
+//
+// Setelah COMMIT, keadaan baru dikirim ke layar Andon (P9); ABNORMALITY_START
+// juga menjadi alert:line untuk semua layar. Kiriman ulang tidak dikirim lagi.
 
 const MASTERDATA = {
   abnormalityId: { model: Abnormality, label: 'abnormality' },
@@ -32,6 +36,14 @@ async function assertMasterdata(field, id, transaction) {
 }
 
 export default async function handleState(machineId, msg) {
+  const result = await saveState(machineId, msg);
+  if (!result.duplicate) {
+    publishState({ machineId, state: result.state, since: result.since, event: msg.event, abnormalityId: msg.abnormalityId });
+  }
+  return result;
+}
+
+async function saveState(machineId, msg) {
   try {
     return await sequelize.transaction(async (transaction) => {
       const session = await lockOpenSession(msg.shiftSessionId, transaction);

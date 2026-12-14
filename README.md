@@ -1,6 +1,6 @@
-# Andon Backend · P5–P7
+# Andon Backend · P5–P9
 
-BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, **P7 · Mesin Keadaan & Layanan Ingest**, dan kontrak API di repo FE (`dashboard-starter`).
+BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, **P7 · Mesin Keadaan & Layanan Ingest**, **P9 · Layanan OEE & Kanal Realtime**, dan kontrak API di repo FE (`dashboard-starter`).
 
 Isi:
 
@@ -10,14 +10,16 @@ Isi:
 - `GET /work-orders` dengan filter baris: tanpa izin `workorder:read_all` (Operator), hanya mesin yang dipegang
 - P6: rencana bulanan dari Excel (pratinjau per baris, simpan semua atau tidak sama sekali), work order harian dengan alur persetujuan dan riwayat status, start/finish shift lewat REST, dan Shoot lewat Socket.IO `/production` dengan ack
 - P7: mesin keadaan (abnormality, break, dandori) lewat event `state` yang idempoten dan berurutan, log keadaan dan downtime, CT aktual dari view `v_cycle_ct`, input NG lewat REST, status koneksi Playground, dan pencatatan event yang ditolak
+- P9: layanan OEE (`computeOee`, agregasi per jam dengan raw SQL, tabel `oee_hourly`/`oee_shift`/`oee_daily`, cron 5 menit, penguncian KPI saat finish shift) dan namespace Socket.IO `/andon` (keadaan penuh lalu perubahan bernilai mutlak, peringatan lini `alert:line`, status Playground) untuk layar Andon
 - OpenAPI di `/api/docs`, koleksi Postman, dan suite tes otomatis
 
 Stack: Node.js 20+, Express 5, Sequelize 6, PostgreSQL, Zod, bcryptjs, jsonwebtoken, Socket.IO 4, multer, ExcelJS. ES Module, seperti project P4.
 
-## Progres P02–P07
+## Progres P02–P09
 
 - [Kasus uji dan matriks QA](docs/QA-P02-P06.md) mencakup alur dashboard, autentikasi, masterdata, dan Playground.
 - [Kasus uji P7](docs/QA-P07.md): mesin keadaan, idempotensi, NG, status koneksi, dan SQL pembuktian untuk Playground.
+- [Kasus uji P9](docs/QA-P09.md): rumus OEE dan dataset contoh, pemotongan downtime per jam, penguncian KPI, layar Andon, latensi 20 Shoot, shift malam.
 - [Latihan mandiri P04](latihan/p04/README.md) berisi CRUD produk dan autentikasi dengan database terpisah serta koleksi Postman.
 - Jalankan bersama branch `feat/p02-p06-integrated` di dashboard untuk latihan Vue P03 dan alur tim P05–P06.
 
@@ -65,12 +67,18 @@ Perintah `db:*` memakai `sequelize-options.cjs` lewat `--options-path`. Bila mem
 src/
   config/        env.js (variabel wajib), database.js, config.cjs (untuk sequelize-cli)
   models/        index.js: semua model dan relasinya
-  repositories/  query yang dipakai ulang (izin pengguna, mesin milik pengguna, item per mesin)
+  repositories/  query yang dipakai ulang (izin pengguna, mesin milik pengguna, item per mesin),
+                 oee.repository + sql/hourly.sql (agregasi OEE per jam, raw SQL)
   services/      logika: token, auth, crud.factory, masterdata, work order, rencana bulanan
                  (planWorkbook: baca .xlsx), sesi shift + input NG, shiftTime,
-                 machineState (tabel transisi, log keadaan dan downtime)
+                 machineState (tabel transisi, log keadaan dan downtime),
+                 oee.calc (computeOee, fungsi murni), oee.service (tabel per jam,
+                 penguncian KPI, OEE harian), planning (grafik Planning, idle),
+                 andon.service (keadaan penuh layar Andon + kiriman perubahan)
     handlers/    event socket: cycle.handler (shoot), state.handler (state), schemas (Zod per event)
-  realtime/      Socket.IO: handshake (socketAuth), namespace /production (dispatcher + antrean per sesi)
+  realtime/      Socket.IO: handshake (socketAuth), namespace /production (dispatcher + antrean per sesi),
+                 namespace /andon (layar Andon, P9), hub (kirim ke /andon dari layanan dan cron)
+  workers/       aggregator.js: cron OEE per jam (node-cron, 5 menit)
   validators/    schema Zod (aturannya sama dengan form FE)
   constants.js   daftar tetap: kelompok penyebab abnormality, tindakan defect,
                  status dan aksi work order (WO_ACTIONS), keadaan mesin dan
@@ -234,7 +242,7 @@ FROM downtime_logs WHERE shift_session_id = :id GROUP BY type;
 
 ### Status koneksi
 
-`pingInterval` 5 detik dan `pingTimeout` 10 detik, jadi tablet yang mati terdeteksi dalam sekitar 15 detik. `join` memasukkan socket ke room `machine:<id>` dan menandai `machine_connections.is_connected = TRUE`; saat socket terakhir di room itu putus, mesin ditandai terputus. Memuat ulang halaman di tablet kedua tidak membuat mesin terputus. Durasi terputus tidak masuk `downtime_logs` (P9 memakainya sebagai penanda data tidak mutakhir di Andon).
+`pingInterval` 5 detik dan `pingTimeout` 10 detik, jadi tablet yang mati terdeteksi dalam sekitar 15 detik. `join` memasukkan socket ke room `machine:<id>` dan menandai `machine_connections.is_connected = TRUE`; saat socket terakhir di room itu putus, mesin ditandai terputus. Memuat ulang halaman di tablet kedua tidak membuat mesin terputus. Durasi terputus tidak masuk `downtime_logs`. Di P9 status ini menjadi penanda "Simulator terputus" di layar Andon (`isConnected`).
 
 ### Bukti di basis data (skenario uji modul)
 
@@ -248,7 +256,90 @@ SELECT * FROM machine_connections;
 
 Semua skenario uji di modul P7 ada sebagai tes otomatis di `tests/p7.test.js` (kecuali "matikan server saat Playground mengirim", yang diuji dari Playground: lihat `docs/QA-P07.md`).
 
-Belum ada (P8 dan seterusnya): namespace `/andon`, laporan, dan layanan OEE.
+## P9: layanan OEE dan kanal realtime
+
+Sesuai modul **P9 · Layanan OEE & Kanal Realtime**. Migrasi `20261214000001-p9-oee.cjs` menambah tiga tabel hasil OEE. Namespace `/andon` (izin `andon:read`: Display, Supervisor, Admin) mengirim keadaan penuh lalu perubahan. Kontrak lengkap di [`docs/INTEGRASI-FE.md`](docs/INTEGRASI-FE.md#namespace-andon-p9).
+
+### Rumus dan kamus aturan (`src/services/oee.calc.js`)
+
+Satu fungsi murni `computeOee`, dipakai tabel per jam, penguncian KPI shift, dan OEE harian. **Aturan emas**: Andon dan Analytics tidak menghitung ulang KPI di klien.
+
+| Angka | Rumus |
+| --- | --- |
+| Waktu tersedia | durasi shift − break terjadwal |
+| Waktu operasi | waktu tersedia − total downtime |
+| Availability | waktu operasi ÷ waktu tersedia |
+| Performance | (CT rencana × total actual) ÷ waktu operasi |
+| Quality | (total actual − total NG) ÷ total actual |
+| OEE | Availability × Performance × Quality |
+| Efficiency | output aktual ÷ output rencana |
+
+| Aturan | Implementasi |
+| --- | --- |
+| Break | Break terjadwal mengurangi waktu tersedia; kelebihan di atas jadwal menjadi planned downtime |
+| Abnormality | Unplanned downtime, mengurangi waktu operasi |
+| Setup | Planned downtime, mengurangi waktu operasi |
+| Idle | Jeda Running tanpa Shoot > 2 × CT rencana (`IDLE_GAP_FACTOR` di `services/planning.js`). Tidak mengurangi Availability; tampil terpisah di grafik Planning |
+| CT aktual | View `v_cycle_ct`; Shoot pertama tiap segmen Running tidak punya CT |
+| Rencana per jam | (detik kerja di jam itu − break di jam itu) ÷ CT rencana, dibulatkan ke bawah |
+| Tanggal produksi | Tanggal mulai shift dalam WIB, walau shift melewati tengah malam |
+| NG | Seluruh NG (rework maupun scrap) mengurangi Quality |
+| Pembagi nol | Komponen bernilai 0 dan `insufficientData: true` |
+
+Contoh hitung modul (shift 480 menit, break 60, abnormality 30, setup 20, CT 30 detik, actual 650, NG 13, rencana 800) menghasilkan A 88,1%, P 87,8%, Q 98,0%, OEE 75,8%, Efficiency 81,3%. Contoh ini adalah tes pertama `tests/p9.test.js`, dan diulang di basis data dengan shift Pagi seeder (06:00–14:00, break 60 menit).
+
+Performance tidak dibatasi 100%, sesuai rumus modul. Di menit-menit awal jam pertama (waktu operasi baru beberapa detik) Performance dan OEE per jam bisa jauh di atas 100%; bila tim pemateri ingin batas atas, ubah `computeOee`, bukan FE.
+
+### Agregasi per jam dengan raw SQL (`src/repositories/sql/hourly.sql`)
+
+Satu query (CTE + `generate_series` + `FILTER`) menghasilkan per jam: detik kerja, actual, NG, detik dandori, detik abnormality (line stop), detik break, dan rencana. Downtime yang melintasi batas jam dipotong dengan `LEAST`/`GREATEST`: abnormality 09.50–10.20 menyumbang 600 detik ke jam 09 dan 1.200 detik ke jam 10. Dijalankan lewat `sequelize.query` dengan `replacements` (`src/repositories/oee.repository.js`).
+
+Bedanya dengan query di modul: `now()` diganti `:now` (dikirim dari kode, agar bisa diuji) dan kolom akhir sesi bernama `finished_at`. Untuk menjalankannya di psql: `psql "$DATABASE_URL" -v sessionId=12 -v now="'now'" -f src/repositories/sql/hourly.sql`.
+
+### Tabel hasil
+
+| Tabel | Isi | Ditulis oleh |
+| --- | --- | --- |
+| `oee_hourly` | satu jam satu sesi: masukan + KPI jam itu; unik `(shift_session_id, hour_start)` | cron 5 menit (upsert `updateOnDuplicate`) dan finish shift |
+| `oee_shift` | KPI final satu sesi, `locked_at` | transaksi finish shift (juga WO dibatalkan saat berjalan) |
+| `oee_daily` | KPI per mesin per tanggal produksi; unik `(machine_id, production_date)` | dihitung ulang setiap ada `oee_shift` baru di tanggal itu |
+
+- **Shift berjalan vs selesai**: untuk shift berjalan, durasi shift = waktu sejak start shift; saat finish shift, durasi shift dari masterdata (`shifts`: jam mulai, jam selesai, `break_minutes`). WO tanpa shift memakai durasi sesi, dan break yang terjadi dianggap terjadwal.
+- **Terkunci**: setelah `oee_shift` ditulis, `refreshHourly` dan `lockShift` untuk sesi itu ditolak `409 OEE_LOCKED`.
+- **OEE harian dari komponen**: jumlah detik dan pcs seluruh `oee_shift` di tanggal itu dimasukkan ke `computeOee` yang sama, bukan rata-rata persentase. CT rencana harian = rata-rata berbobot actual.
+- **Tabel per jam di layar**: dihitung langsung saat keadaan penuh disusun (bukan dibaca dari `oee_hourly`), agar layar yang baru tersambung tidak tertinggal sampai 5 menit.
+
+### Cron (`src/workers/aggregator.js`)
+
+`node-cron` setiap 5 menit (zona `Asia/Jakarta`): untuk setiap sesi yang masih berjalan, query per jam dijalankan, hasilnya di-upsert ke `oee_hourly`, lalu dikirim ke layar sebagai `andon:change` `hourly`. Satu sesi gagal tidak menghentikan sesi lain. Cron hanya boleh berjalan di **satu** instance: isi `OEE_CRON=off` di instance lain.
+
+### Socket.IO `/andon`: keadaan penuh lalu perubahan
+
+```
+layar → andon:subscribe 'MC-01'  → ack: keadaan penuh { ok, machine, workOrder, output, lastCtSec, state,
+                                        isConnected, downtimeSec, hourly, planning, serverTime }
+server → andon:change            → { type: cycle | state | hourly | connection, machineCode, ...nilai mutlak, serverTime }
+server → alert:line (semua layar) → { machineCode, machineName, abnormalityCode, abnormalityName, since, serverTime }
+```
+
+- **Room `andon:<kode mesin>`**: satu layar melanggan satu mesin; subscribe ke mesin lain mengeluarkan socket dari room sebelumnya. Room hilang saat putus, jadi layar wajib subscribe ulang setiap tersambung.
+- **`src/realtime/hub.js`** (`src/realtime.js` di modul): `init(io)`, `andon(machineCode, change)`, `alertLine(payload)`. HTTP API, kedua namespace, dan cron berjalan di satu proses, jadi handler `/production` bisa langsung mengirim ke `/andon`. Bila API dijalankan di beberapa proses, dibutuhkan Socket.IO Redis adapter atau `LISTEN/NOTIFY`.
+- **Setelah menyimpan**: `cycle.handler` dan `state.handler` mengirim perubahan setelah COMMIT, tanpa menunggu cron (cron 5 menit tidak memenuhi target 2 detik). Pengirimannya tidak ditunggu ack. Kiriman ulang (`duplicate`) tidak dikirim lagi.
+- **Nilai mutlak**: `output: 431`, bukan `+1`. Pesan ganda atau terlewat tidak merusak layar.
+- **`state` ringkas**: tanpa nama abnormality dan total downtime; layar meminta keadaan penuh lagi. Start shift, finish shift, dan WO yang dibatalkan saat berjalan juga dikirim sebagai `state` (RUNNING/IDLE).
+- **`hourly`** (`rows`, `downtimeSec`, `planning`): dari cron, dan seketika setelah input NG.
+- **Latensi**: `cycle` membawa `occurredAt` (tombol Shoot ditekan) dan `serverTime` (saat dikirim). Selisih 20 Shoot adalah bukti DoD #02; tes otomatis memeriksa semuanya < 2 detik.
+- **Akun layar**: peran Display (`display@contoh.id`) hanya punya `andon:read`. Login sekali di perangkat layar; refresh token di cookie memperbarui access token, dan rotasi refresh token menjaga sesi tetap hidup selama layar menyala (berakhir sendiri bila mati lebih dari `REFRESH_TOKEN_TTL_DAYS`). Perangkat hilang: nonaktifkan akun atau cabut keluarga tokennya.
+
+### Grafik Planning (`src/services/planning.js`)
+
+`planning.segments`: `{ row, start, end?, kind }` dalam UTC.
+
+- `monthly`: rencana bulanan WO (bila WO dibentuk dari rencana bulanan), `daily`: rencana WO. Keduanya dandori di awal jam shift lalu produksi selama `qty × CT`; produksi yang melewati `teiji` (akhir jam shift) adalah rencana lembur.
+- `actual`: log keadaan sesi; keadaan berjalan tanpa `end`. Segmen Running dipecah menjadi `production` dan `idle` (jeda tanpa Shoot > 2 × CT). Sesi yang mulai setelah jam shift diberi segmen `idle` di depannya.
+- Jam shift hanya dipakai bila start shift berada dalam 12 jam dari jam mulai shift WO. WO bertanggal lain yang dijalankan hari ini (data latihan) memakai waktu start shift dan `teiji: null`.
+
+Belum ada (P10): laporan analitik (membaca `oee_hourly`, `oee_shift`, `oee_daily`).
 
 ## Variabel lingkungan
 
@@ -257,6 +348,7 @@ Lihat `.env.example`. Yang perlu diperhatikan:
 - `ACCESS_TOKEN_TTL`: materi P5 memakai `15m`. Dashboard pada branch integrasi mendukung refresh. Bawaan `8h` juga kompatibel dengan starter FE lama. Untuk menguji `TOKEN_EXPIRED`, isi `10s`.
 - `CORS_ORIGIN`: daftar origin FE dipisah koma, untuk REST dan Socket.IO. Jangan `*`.
 - `COOKIE_SECURE`: bila kosong, otomatis `true` saat `NODE_ENV=production` dan `false` selain itu.
+- `OEE_CRON`: `off` mematikan cron OEE per jam. Cron hanya boleh berjalan di satu instance.
 
 ## Rilis ke staging
 
