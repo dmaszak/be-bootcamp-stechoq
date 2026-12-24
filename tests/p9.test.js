@@ -130,13 +130,16 @@ describe('layanan OEE dengan dataset contoh', () => {
     });
     return ShiftSession.create({
       workOrderId: workOrder.id, machineId: 3, startedAt: from, finishedAt: to, state: 'IDLE', stateSince: to, output: 0,
+      productionDate: '2027-06-01', shiftId, itemId: 1,
     });
   }
 
   beforeAll(async () => {
     pagi = await insertSession({ number: 'PROD-20270601-9001', shiftId: 1, from: wib('06:00'), to: wib('14:00') });
+    // Konteks laporan P10, disalin dari sesi seperti yang dilakukan handler
+    const context = { machineId: 3, productionDate: '2027-06-01', shiftId: 1, itemId: 1 };
     const downtime = (type, from, to, extra = {}) => ({
-      machineId: 3, shiftSessionId: pagi.id, type, startedAt: wib(from), endedAt: wib(to), durationSec: (wib(to) - wib(from)) / 1000, ...extra,
+      ...context, shiftSessionId: pagi.id, type, startedAt: wib(from), endedAt: wib(to), durationSec: (wib(to) - wib(from)) / 1000, ...extra,
     });
     await DowntimeLog.bulkCreate([
       downtime('SETUP', '06:00', '06:20', { productionSetupId: 1 }), // 20 menit
@@ -150,13 +153,13 @@ describe('layanan OEE dengan dataset contoh', () => {
     for (const [from, count] of perHour) {
       for (let i = 0; i < count; i += 1) {
         cycles.push({
-          shiftSessionId: pagi.id, messageId: crypto.randomUUID(), occurredAt: new Date(wib(from).getTime() + i * 30_000), outputAfter: cycles.length + 1,
+          ...context, shiftSessionId: pagi.id, messageId: crypto.randomUUID(), occurredAt: new Date(wib(from).getTime() + i * 30_000), outputAfter: cycles.length + 1,
         });
       }
     }
     await ProductionCycle.bulkCreate(cycles);
     await pagi.update({ output: cycles.length });
-    await DefectLog.create({ shiftSessionId: pagi.id, machineId: 3, defectId: 1, qty: 13, occurredAt: wib('13:30') });
+    await DefectLog.create({ ...context, shiftSessionId: pagi.id, defectId: 1, qty: 13, occurredAt: wib('13:30') });
 
     // Shift Malam di tanggal produksi yang sama, tanpa Shoot sama sekali
     malam = await insertSession({ number: 'PROD-20270601-9002', shiftId: 2, from: wib('22:00'), to: wib('06:00', '2027-06-02'), planQty: 900 });

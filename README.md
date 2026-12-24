@@ -1,6 +1,6 @@
-# Andon Backend · P5–P9
+# Andon Backend · P5–P10
 
-BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, **P7 · Mesin Keadaan & Layanan Ingest**, **P9 · Layanan OEE & Kanal Realtime**, dan kontrak API di repo FE (`dashboard-starter`).
+BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, **P7 · Mesin Keadaan & Layanan Ingest**, **P9 · Layanan OEE & Kanal Realtime**, **P10 · Laporan & drill-down**, dan kontrak API di repo FE (`dashboard-starter`).
 
 Isi:
 
@@ -11,15 +11,17 @@ Isi:
 - P6: rencana bulanan dari Excel (pratinjau per baris, simpan semua atau tidak sama sekali), work order harian dengan alur persetujuan dan riwayat status, start/finish shift lewat REST, dan Shoot lewat Socket.IO `/production` dengan ack
 - P7: mesin keadaan (abnormality, break, dandori) lewat event `state` yang idempoten dan berurutan, log keadaan dan downtime, CT aktual dari view `v_cycle_ct`, input NG lewat REST, status koneksi Playground, dan pencatatan event yang ditolak
 - P9: layanan OEE (`computeOee`, agregasi per jam dengan raw SQL, tabel `oee_hourly`/`oee_shift`/`oee_daily`, cron 5 menit, penguncian KPI saat finish shift) dan namespace Socket.IO `/andon` (keadaan penuh lalu perubahan bernilai mutlak, peringatan lini `alert:line`, status Playground) untuk layar Andon
+- P10: laporan Production Analytics (produktivitas, Pareto NG, downtime, OEE) dengan satu filter bersama, drill-down berhalaman yang totalnya sama dengan angka batang, breakdown OEE tersimpan vs dihitung ulang, indeks yang diukur dengan EXPLAIN ANALYZE, dan generator data 7 hari
 - OpenAPI di `/api/docs`, koleksi Postman, dan suite tes otomatis
 
 Stack: Node.js 20+, Express 5, Sequelize 6, PostgreSQL, Zod, bcryptjs, jsonwebtoken, Socket.IO 4, multer, ExcelJS. ES Module, seperti project P4.
 
-## Progres P02–P09
+## Progres P02–P10
 
 - [Kasus uji dan matriks QA](docs/QA-P02-P06.md) mencakup alur dashboard, autentikasi, masterdata, dan Playground.
 - [Kasus uji P7](docs/QA-P07.md): mesin keadaan, idempotensi, NG, status koneksi, dan SQL pembuktian untuk Playground.
 - [Kasus uji P9](docs/QA-P09.md): rumus OEE dan dataset contoh, pemotongan downtime per jam, penguncian KPI, layar Andon, latensi 20 Shoot, shift malam.
+- [Kasus uji P10](docs/QA-P10.md): filter laporan, Pareto, drill-down = angka batang, breakdown OEE, EXPLAIN ANALYZE sebelum/sesudah indeks.
 - [Latihan mandiri P04](latihan/p04/README.md) berisi CRUD produk dan autentikasi dengan database terpisah serta koleksi Postman.
 - Jalankan bersama branch `feat/p02-p06-integrated` di dashboard untuk latihan Vue P03 dan alur tim P05–P06.
 
@@ -57,6 +59,8 @@ Work order contoh P6 (tanggal 23 Nov 2026) untuk kelas: tiga `APPROVED` di mesin
 | `npm run db:seed` | Isi data awal |
 | `npm run db:seed:p6` | Tambah work order contoh P6 saja; aman diulang (untuk basis data yang sudah di-seed di P5) |
 | `npm run contoh:rencana` | Buat ulang berkas rencana contoh di `docs/contoh/` |
+| `npm run data:laporan` | Data produksi tiruan 7 hari sampai kemarin (MC-01, MC-02, Pagi + Malam, sudah dikunci) untuk halaman Analitik; `-- 2026-12-01 14` untuk tanggal dan jumlah hari lain. Aman diulang (WO `DEMO-…` lama dihapus dulu) |
+| `npm run explain:laporan` | EXPLAIN ANALYZE query drill-down utama; `-- <tanggal> <id mesin>` |
 | `npm run db:reset` | Ulang dari nol |
 
 Perintah `db:*` memakai `sequelize-options.cjs` lewat `--options-path`. Bila memanggil `npx sequelize-cli` langsung, tambahkan `--options-path sequelize-options.cjs`. Berkas ini sengaja bukan `.sequelizerc`: di package `"type": "module"`, Node versi baru membaca berkas tanpa ekstensi sebagai ES Module sehingga `require()` di dalamnya gagal.
@@ -68,13 +72,15 @@ src/
   config/        env.js (variabel wajib), database.js, config.cjs (untuk sequelize-cli)
   models/        index.js: semua model dan relasinya
   repositories/  query yang dipakai ulang (izin pengguna, mesin milik pengguna, item per mesin),
-                 oee.repository + sql/hourly.sql (agregasi OEE per jam, raw SQL)
+                 oee.repository + sql/hourly.sql (agregasi OEE per jam, raw SQL),
+                 report.where (filter laporan → WHERE), report.repository (query laporan, fungsi window)
   services/      logika: token, auth, crud.factory, masterdata, work order, rencana bulanan
                  (planWorkbook: baca .xlsx), sesi shift + input NG, shiftTime,
                  machineState (tabel transisi, log keadaan dan downtime),
                  oee.calc (computeOee, fungsi murni), oee.service (tabel per jam,
                  penguncian KPI, OEE harian), planning (grafik Planning, idle),
-                 andon.service (keadaan penuh layar Andon + kiriman perubahan)
+                 andon.service (keadaan penuh layar Andon + kiriman perubahan),
+                 report.service (laporan dan drill-down P10)
     handlers/    event socket: cycle.handler (shoot), state.handler (state), schemas (Zod per event)
   realtime/      Socket.IO: handshake (socketAuth), namespace /production (dispatcher + antrean per sesi),
                  namespace /andon (layar Andon, P9), hub (kirim ke /andon dari layanan dan cron)
@@ -85,10 +91,10 @@ src/
                  tabel transisinya (STATE_RULES)
   controllers/   baca request → panggil service → kirim respons
   routes/        URL + middleware: authenticate → authorize → controller
-  middleware/    authenticate, authorize, validate, errorHandler
+  middleware/    authenticate, authorize, validate, reportFilter (filter laporan P10), errorHandler
 migrations/ seeders/   .cjs, dibaca sequelize-cli
 docs/          openapi.yaml, INTEGRASI-FE.md, contoh/ (berkas rencana bulanan untuk kelas)
-scripts/       buat-contoh-rencana.js
+scripts/       buat-contoh-rencana.js, buat-data-laporan.js (+ lib/dataLaporan.js), explain-laporan.js
 postman/       koleksi + environment
 tests/         Vitest + supertest
 ```
@@ -113,6 +119,7 @@ Semua di `/api/v1`. Respons sukses `{ data }` atau `{ data, meta }`; error `{ er
 | POST | `/monthly-plans/preview`, `/monthly-plans/commit` (multipart `file` + `month`) | `workorder:write` |
 | GET, POST | `/shift-sessions` (`?open=true`), `/shift-sessions/:id`, `/shift-sessions/:id/finish` | `production:operate`, hanya mesin yang dipegang |
 | POST | `/shift-sessions/:id/defects` (input NG, P7) | `production:operate`, hanya mesin yang dipegang |
+| GET | `/reports/{productivity,defects,downtime,oee}` dan drill-down-nya (P10) | `analytics:read` |
 
 Izin dibaca dari basis data per pengguna di setiap request, bukan dari token. Akibatnya pengguna yang dinonaktifkan langsung ditolak (`401 USER_INACTIVE`) walau access token-nya belum habis, dan perubahan peran langsung berlaku.
 
@@ -339,7 +346,33 @@ server → alert:line (semua layar) → { machineCode, machineName, abnormalityC
 - `actual`: log keadaan sesi; keadaan berjalan tanpa `end`. Segmen Running dipecah menjadi `production` dan `idle` (jeda tanpa Shoot > 2 × CT). Sesi yang mulai setelah jam shift diberi segmen `idle` di depannya.
 - Jam shift hanya dipakai bila start shift berada dalam 12 jam dari jam mulai shift WO. WO bertanggal lain yang dijalankan hari ini (data latihan) memakai waktu start shift dan `teiji: null`.
 
-Belum ada (P10): laporan analitik (membaca `oee_hourly`, `oee_shift`, `oee_daily`).
+## P10: laporan dan drill-down
+
+Sesuai modul **P10 · Laporan & drill-down**. Kontrak untuk FE di [`docs/INTEGRASI-FE.md`](docs/INTEGRASI-FE.md#laporan-production-analytics-p10), skema lengkap di `/api/docs` (tag Laporan), kasus uji dan hasil EXPLAIN di [`docs/QA-P10.md`](docs/QA-P10.md).
+
+### Satu filter, satu pembangun WHERE
+
+```
+GET /reports/… ?from&to&machineIds&shiftIds&itemIds&groupBy
+  → middleware/reportFilter.js   Zod; salah → 400 INVALID_FILTER; hasil di req.reportFilter
+  → report.service               aturan angka, computeOee untuk KPI periode
+  → report.repository            raw SQL, WHERE dari report.where.build(filter, alias)
+```
+
+Migrasi `20261221000001-p10-report-context.cjs` menyalin konteks laporan (`production_date`, `shift_id`, `item_id`, dan `machine_id` untuk Shoot) dari sesi ke setiap tabel fakta: `shift_sessions`, `production_cycles`, `downtime_logs`, `defect_logs`, `oee_shift`. Baris lama diisi dari sesi/WO di migrasi yang sama. Dengan begitu `build()` cukup satu untuk semua tabel dan indeks `(machine_id, production_date)` bisa dibuat. Penulis baris (start shift, handler Shoot/state, input NG, `lockShift`) mengisi kolom itu lewat `reportContext(session)` di `services/machineState.js`. `production_date` = tanggal mulai sesi dalam WIB, sama dengan `oee_shift`.
+
+### Aturan angka
+
+- Laporan hanya membaca shift yang **sudah dikunci** (`JOIN oee_shift`). Angka final ini yang membuat total produktivitas, Pareto, downtime, dan OEE saling cocok.
+- KPI periode, per tanggal, dan per mesin dihitung ulang dari jumlah komponen `oee_shift` dengan `computeOee`, bukan rata-rata persentase.
+- Drill-down = filter yang sama + `date`/`shiftId`/`machineId` batang yang diklik (`report.where.narrow`, irisan). Total di `meta` dihitung dengan query terpisah berfilter sama, jadi selalu sama dengan angka batang dan tetap benar di halaman mana pun.
+- Fungsi window: `SUM() OVER (ORDER BY …)` untuk kumulatif Pareto, `LAG() OVER (PARTITION BY shift_session_id, state_log_id)` untuk CT aktual di drill-down Shoot (dihitung sebelum `LIMIT`).
+- Breakdown OEE membandingkan KPI tersimpan dengan KPI yang dihitung ulang dari kejadian mentah; `consistent: false` bila selisihnya ≥ 0,0005.
+- `OEE_TARGET` (bawaan 0,85) dikirim sebagai `summary.target`.
+
+### Indeks
+
+Migrasi terpisah `20261221000002-p10-report-indexes.cjs`: `idx_cycles_machine_date`, `idx_defects_machine_date`, `idx_downtime_machine_date`, `idx_downtime_session_time`. Drill-down Shoot satu mesin satu tanggal pada 750 ribu baris: Parallel Seq Scan 74,6 ms → Bitmap Index Scan 3,0 ms.
 
 ## Variabel lingkungan
 
@@ -349,6 +382,7 @@ Lihat `.env.example`. Yang perlu diperhatikan:
 - `CORS_ORIGIN`: daftar origin FE dipisah koma, untuk REST dan Socket.IO. Jangan `*`.
 - `COOKIE_SECURE`: bila kosong, otomatis `true` saat `NODE_ENV=production` dan `false` selain itu.
 - `OEE_CRON`: `off` mematikan cron OEE per jam. Cron hanya boleh berjalan di satu instance.
+- `OEE_TARGET`: target OEE di kartu laporan, pecahan 0–1 (bawaan `0.85`).
 
 ## Rilis ke staging
 

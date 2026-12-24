@@ -4,7 +4,8 @@ info:
   version: 1.0.0
   description: |
     BE Andon OEE: autentikasi, hak akses, dan masterdata (P5); rencana bulanan,
-    work order harian, dan sesi shift Playground (P6).
+    work order harian, dan sesi shift Playground (P6); laporan Production Analytics
+    dan drill-down (P10, tag **Laporan**).
 
     Shoot TIDAK lewat REST, tetapi lewat Socket.IO namespace `/production`
     (lihat `x-socketio` di akhir berkas ini dan README).
@@ -25,6 +26,16 @@ components:
     active: { in: query, name: active, schema: { type: string, enum: ['true', 'false'] }, description: Tanpa parameter = semua }
     page: { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
     limit: { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+    # Filter bersama laporan (P10). Salah → 400 INVALID_FILTER, details = isu per field
+    reportFrom: { in: query, name: from, required: true, schema: { type: string, format: date, example: '2026-12-14' }, description: Tanggal produksi awal (WIB), YYYY-MM-DD }
+    reportTo: { in: query, name: to, required: true, schema: { type: string, format: date, example: '2026-12-20' }, description: 'Tanggal produksi akhir, ≥ from, rentang maksimal 92 hari' }
+    machineIds: { in: query, name: machineIds, schema: { type: string, example: '1,2' }, description: Id mesin dipisah koma; kosong = semua }
+    shiftIds: { in: query, name: shiftIds, schema: { type: string, example: '1' }, description: Id shift dipisah koma; kosong = semua }
+    itemIds: { in: query, name: itemIds, schema: { type: string, example: '1,2' }, description: Id part dipisah koma; kosong = semua }
+    groupBy: { in: query, name: groupBy, schema: { type: string, enum: [day, shift], default: day }, description: Hanya laporan produktivitas }
+    drillDate: { in: query, name: date, schema: { type: string, format: date }, description: 'Drill-down: tanggal batang yang diklik; harus di dalam from–to' }
+    drillShiftId: { in: query, name: shiftId, schema: { type: integer }, description: 'Drill-down: shift batang (groupBy=shift); harus termasuk shiftIds bila diisi' }
+    drillMachineId: { in: query, name: machineId, schema: { type: integer }, description: 'Drill-down: mesin batang; harus termasuk machineIds bila diisi' }
   schemas:
     Error:
       type: object
@@ -241,7 +252,17 @@ components:
         createdAt: { type: string, format: date-time }
         ngTotal: { type: integer, description: Total NG sesi setelah laporan ini }
         defect: { type: object, properties: { id: { type: integer }, code: { type: string }, name: { type: string } } }
+    ReportMeta:
+      type: object
+      properties:
+        filter: { type: object, description: 'Filter yang sudah divalidasi: { from, to, machineIds?, shiftIds?, itemIds?, groupBy }' }
+        generatedAt: { type: string, format: date-time }
+    Kpi:
+      type: object
+      description: Pecahan 0–1, empat desimal
+      properties: { oee: { type: number, example: 0.7277 }, availability: { type: number }, performance: { type: number }, quality: { type: number } }
   responses:
+    InvalidFilter: { description: 'INVALID_FILTER: from/to kosong atau bukan tanggal, from > to, rentang > 92 hari, id bukan angka, groupBy/type salah; details = isu per field', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Unauthorized: { description: 'Belum login (UNAUTHENTICATED), token rusak (TOKEN_INVALID), kedaluwarsa (TOKEN_EXPIRED), atau akun sudah dinonaktifkan (USER_INACTIVE)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Forbidden: { description: Tidak punya izin (FORBIDDEN), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     NotFound: { description: Data tidak ada (NOT_FOUND), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -637,6 +658,398 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: SESSION_CLOSED }
         '422': { description: 'NG_EXCEEDS_ACTUAL: pesan berisi sisa maksimal; details { actual, ng, maxQty }' }
+
+  /reports/productivity:
+    get:
+      tags: [Laporan]
+      summary: Produktivitas per hari atau per shift (analytics:read)
+      description: |
+        Sumber: shift yang sudah dikunci (oee_shift). Semua laporan hanya membaca shift
+        yang sudah finish, sehingga total antarhalaman saling cocok; shift yang sedang
+        berjalan dipantau di layar Andon.
+      parameters:
+        - { $ref: '#/components/parameters/reportFrom' }
+        - { $ref: '#/components/parameters/reportTo' }
+        - { $ref: '#/components/parameters/machineIds' }
+        - { $ref: '#/components/parameters/shiftIds' }
+        - { $ref: '#/components/parameters/itemIds' }
+        - { $ref: '#/components/parameters/groupBy' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      summary:
+                        type: object
+                        properties:
+                          totalActual: { type: integer }
+                          totalPlan: { type: integer }
+                          totalNg: { type: integer }
+                          achievement: { type: number, description: 'actual ÷ rencana, pecahan' }
+                          okRatio: { type: number, description: '(actual − NG) ÷ actual, pecahan' }
+                      series:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            period: { type: string, example: '2026-12-14 · Pagi', description: 'groupBy=day: YYYY-MM-DD' }
+                            productionDate: { type: string, format: date }
+                            shiftId: { type: integer, nullable: true }
+                            shiftName: { type: string, nullable: true }
+                            actual: { type: integer }
+                            plan: { type: integer }
+                            ng: { type: integer }
+                            okRatio: { type: number }
+                  meta: { $ref: '#/components/schemas/ReportMeta' }
+        '400': { $ref: '#/components/responses/InvalidFilter' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /reports/productivity/cycles:
+    get:
+      tags: [Laporan]
+      summary: 'Drill-down produktivitas: Shoot di balik satu batang (analytics:read)'
+      description: 'meta.total = actual batang dengan filter + date (+ shiftId) yang sama. CT aktual = selisih dengan Shoot sebelumnya di segmen RUNNING yang sama (LAG); Shoot pertama segmen null.'
+      parameters:
+        - { $ref: '#/components/parameters/reportFrom' }
+        - { $ref: '#/components/parameters/reportTo' }
+        - { $ref: '#/components/parameters/machineIds' }
+        - { $ref: '#/components/parameters/shiftIds' }
+        - { $ref: '#/components/parameters/itemIds' }
+        - { $ref: '#/components/parameters/drillDate' }
+        - { $ref: '#/components/parameters/drillShiftId' }
+        - { $ref: '#/components/parameters/drillMachineId' }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        occurredAt: { type: string, format: date-time }
+                        productionDate: { type: string, format: date }
+                        machineId: { type: integer }
+                        machineCode: { type: string }
+                        shiftName: { type: string }
+                        workOrderNumber: { type: string }
+                        operatorName: { type: string, nullable: true }
+                        ctActualSec: { type: number, nullable: true }
+                  meta:
+                    allOf:
+                      - { $ref: '#/components/schemas/Meta' }
+                      - { type: object, properties: { ngQty: { type: integer } } }
+        '400': { $ref: '#/components/responses/InvalidFilter' }
+  /reports/defects:
+    get:
+      tags: [Laporan]
+      summary: Pareto NG (analytics:read)
+      parameters:
+        - { $ref: '#/components/parameters/reportFrom' }
+        - { $ref: '#/components/parameters/reportTo' }
+        - { $ref: '#/components/parameters/machineIds' }
+        - { $ref: '#/components/parameters/shiftIds' }
+        - { $ref: '#/components/parameters/itemIds' }
+      responses:
+        '200':
+          description: 'Urut qty terbesar lalu kode. cumulativePct dalam PERSEN 0–100 satu desimal (baris terakhir 100.0), dari SUM() OVER (ORDER BY …)'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      summary: { type: object, properties: { totalNg: { type: integer }, defectTypes: { type: integer } } }
+                      series:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            defectId: { type: integer }
+                            code: { type: string, example: DF-01 }
+                            name: { type: string }
+                            qty: { type: integer }
+                            cumulativePct: { type: number, example: 72.0 }
+                  meta: { $ref: '#/components/schemas/ReportMeta' }
+        '400': { $ref: '#/components/responses/InvalidFilter' }
+  /reports/defects/{defectId}/logs:
+    get:
+      tags: [Laporan]
+      summary: 'Drill-down Pareto: input NG satu jenis defect (analytics:read)'
+      description: meta.totalQty = qty batang dengan filter yang sama.
+      parameters:
+        - { in: path, name: defectId, required: true, schema: { type: integer } }
+        - { $ref: '#/components/parameters/reportFrom' }
+        - { $ref: '#/components/parameters/reportTo' }
+        - { $ref: '#/components/parameters/machineIds' }
+        - { $ref: '#/components/parameters/shiftIds' }
+        - { $ref: '#/components/parameters/itemIds' }
+        - { $ref: '#/components/parameters/drillDate' }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        occurredAt: { type: string, format: date-time }
+                        productionDate: { type: string, format: date }
+                        machineCode: { type: string }
+                        workOrderNumber: { type: string }
+                        operatorName: { type: string, nullable: true }
+                        qty: { type: integer }
+                        note: { type: string, nullable: true }
+                  meta:
+                    allOf:
+                      - { $ref: '#/components/schemas/Meta' }
+                      - { type: object, properties: { totalQty: { type: integer } } }
+        '400': { $ref: '#/components/responses/InvalidFilter' }
+  /reports/downtime:
+    get:
+      tags: [Laporan]
+      summary: Downtime per tanggal (analytics:read)
+      description: 'Menit dua desimal, hanya jeda yang sudah selesai. Unplanned = ABNORMALITY, planned = SETUP (dandori), break terpisah (bukan downtime); downtimeMin = unplanned + planned.'
+      parameters:
+        - { $ref: '#/components/parameters/reportFrom' }
+        - { $ref: '#/components/parameters/reportTo' }
+        - { $ref: '#/components/parameters/machineIds' }
+        - { $ref: '#/components/parameters/shiftIds' }
+        - { $ref: '#/components/parameters/itemIds' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      summary:
+                        type: object
+                        properties: { unplannedMin: { type: number }, plannedMin: { type: number }, breakMin: { type: number }, downtimeMin: { type: number } }
+                      series:
+                        type: array
+                        items:
+                          type: object
+                          properties: { productionDate: { type: string, format: date }, unplannedMin: { type: number }, plannedMin: { type: number }, breakMin: { type: number } }
+                  meta: { $ref: '#/components/schemas/ReportMeta' }
+        '400': { $ref: '#/components/responses/InvalidFilter' }
+  /reports/downtime/events:
+    get:
+      tags: [Laporan]
+      summary: 'Drill-down downtime: jeda satu jenis (analytics:read)'
+      description: 'meta.totalMin = menit segmen batang dengan filter + date yang sama. Target hanya untuk dandori (waktu standar masterdata); abnormality dan break targetSec/overTargetSec null.'
+      parameters:
+        - { in: query, name: type, required: true, schema: { type: string, enum: [ABNORMALITY, SETUP, BREAK] } }
+        - { $ref: '#/components/parameters/reportFrom' }
+        - { $ref: '#/components/parameters/reportTo' }
+        - { $ref: '#/components/parameters/machineIds' }
+        - { $ref: '#/components/parameters/shiftIds' }
+        - { $ref: '#/components/parameters/itemIds' }
+        - { $ref: '#/components/parameters/drillDate' }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        type: { type: string }
+                        productionDate: { type: string, format: date }
+                        startedAt: { type: string, format: date-time }
+                        endedAt: { type: string, format: date-time }
+                        durationSec: { type: number }
+                        machineCode: { type: string }
+                        workOrderNumber: { type: string }
+                        reasonCode: { type: string, nullable: true }
+                        reasonName: { type: string }
+                        targetSec: { type: number, nullable: true }
+                        overTargetSec: { type: number, nullable: true }
+                  meta:
+                    allOf:
+                      - { $ref: '#/components/schemas/Meta' }
+                      - { type: object, properties: { totalSec: { type: number }, totalMin: { type: number } } }
+        '400': { $ref: '#/components/responses/InvalidFilter' }
+  /reports/oee:
+    get:
+      tags: [Laporan]
+      summary: OEE periode, tren per tanggal, dan peringkat mesin (analytics:read)
+      description: |
+        KPI dihitung ulang dari JUMLAH komponen oee_shift dengan computeOee (rumus P9),
+        bukan rata-rata persentase. Delta = selisih pecahan terhadap periode sebelumnya
+        dengan panjang sama; null bila periode itu tidak punya shift terkunci.
+        Peringkat 1 = OEE terendah.
+      parameters:
+        - { $ref: '#/components/parameters/reportFrom' }
+        - { $ref: '#/components/parameters/reportTo' }
+        - { $ref: '#/components/parameters/machineIds' }
+        - { $ref: '#/components/parameters/shiftIds' }
+        - { $ref: '#/components/parameters/itemIds' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      summary:
+                        allOf:
+                          - { $ref: '#/components/schemas/Kpi' }
+                          - type: object
+                            properties:
+                              oeeDelta: { type: number, nullable: true }
+                              availabilityDelta: { type: number, nullable: true }
+                              performanceDelta: { type: number, nullable: true }
+                              qualityDelta: { type: number, nullable: true }
+                              target: { type: number, example: 0.85, description: OEE_TARGET }
+                              insufficientData: { type: boolean }
+                              shiftCount: { type: integer }
+                              previous: { type: object, properties: { from: { type: string, format: date }, to: { type: string, format: date } } }
+                      series:
+                        type: array
+                        items:
+                          allOf:
+                            - { $ref: '#/components/schemas/Kpi' }
+                            - { type: object, properties: { productionDate: { type: string, format: date }, deltaOee: { type: number, nullable: true } } }
+                      machines:
+                        type: array
+                        items:
+                          allOf:
+                            - { $ref: '#/components/schemas/Kpi' }
+                            - { type: object, properties: { machineId: { type: integer }, machineCode: { type: string }, machineName: { type: string }, rank: { type: integer } } }
+                  meta: { $ref: '#/components/schemas/ReportMeta' }
+        '400': { $ref: '#/components/responses/InvalidFilter' }
+  /reports/oee/sessions:
+    get:
+      tags: [Laporan]
+      summary: 'Drill-down OEE: shift terkunci di balik satu titik tren atau batang mesin (analytics:read)'
+      parameters:
+        - { $ref: '#/components/parameters/reportFrom' }
+        - { $ref: '#/components/parameters/reportTo' }
+        - { $ref: '#/components/parameters/machineIds' }
+        - { $ref: '#/components/parameters/shiftIds' }
+        - { $ref: '#/components/parameters/itemIds' }
+        - { $ref: '#/components/parameters/drillDate' }
+        - { $ref: '#/components/parameters/drillMachineId' }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: '#/components/schemas/Kpi' }
+                        - type: object
+                          properties:
+                            sessionId: { type: integer }
+                            productionDate: { type: string, format: date }
+                            machineId: { type: integer }
+                            machineCode: { type: string }
+                            shiftName: { type: string }
+                            workOrderNumber: { type: string }
+                            partNumber: { type: string }
+                            actual: { type: integer }
+                            ng: { type: integer }
+                            lockedAt: { type: string, format: date-time }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '400': { $ref: '#/components/responses/InvalidFilter' }
+  /reports/oee/sessions/{sessionId}/breakdown:
+    get:
+      tags: [Laporan]
+      summary: 'Breakdown satu shift terkunci: tersimpan vs dihitung ulang (analytics:read)'
+      description: |
+        recomputed = computeOee atas kejadian mentah (Shoot, jeda, NG) dengan durasi shift
+        dan break terjadwal dari baris terkunci. consistent = selisih keempat KPI < 0,0005.
+        consistent false berarti data berubah setelah shift dikunci; FE wajib menampilkannya.
+      parameters:
+        - { in: path, name: sessionId, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      sessionId: { type: integer }
+                      productionDate: { type: string, format: date }
+                      machineCode: { type: string }
+                      shiftName: { type: string }
+                      workOrderNumber: { type: string }
+                      stored: { $ref: '#/components/schemas/Kpi' }
+                      recomputed: { $ref: '#/components/schemas/Kpi' }
+                      consistent: { type: boolean }
+                      components:
+                        type: object
+                        properties:
+                          shiftSec: { type: number }
+                          scheduledBreakSec: { type: number }
+                          actualBreakSec: { type: number }
+                          abnormalitySec: { type: number }
+                          setupSec: { type: number }
+                          plannedCtSec: { type: number }
+                          actual: { type: integer }
+                          ng: { type: integer }
+                          planQty: { type: integer }
+                          availableSec: { type: number }
+                          downtimeSec: { type: number }
+                          operatingSec: { type: number }
+                      events:
+                        type: object
+                        properties:
+                          downtime: { type: array, items: { type: object, properties: { id: { type: integer }, type: { type: string }, startedAt: { type: string, format: date-time }, endedAt: { type: string, format: date-time, nullable: true }, durationSec: { type: number, nullable: true }, reasonName: { type: string } } } }
+                          defects: { type: array, items: { type: object, properties: { id: { type: integer }, occurredAt: { type: string, format: date-time }, qty: { type: integer }, defectCode: { type: string }, defectName: { type: string }, note: { type: string, nullable: true } } } }
+        '400': { description: 'INVALID_FILTER: sessionId bukan angka' }
+        '404': { description: 'NOT_FOUND: sesi tidak ada atau KPI-nya belum dikunci (shift belum finish)' }
 
 x-socketio:
   description: |

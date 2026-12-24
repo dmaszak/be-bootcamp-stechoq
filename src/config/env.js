@@ -33,6 +33,8 @@ const config = {
   // Cron agregasi OEE per jam (P9). Hanya boleh berjalan di satu instance:
   // OEE_CRON=off di instance lain
   oeeCron: process.env.OEE_CRON !== 'off',
+  // Target OEE di kartu laporan (P10), pecahan 0–1. Bawaan 0,85 (kelas dunia)
+  oeeTarget: Number(process.env.OEE_TARGET) || 0.85,
 };
 
 export default config;

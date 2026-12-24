@@ -1,6 +1,6 @@
 import { UniqueConstraintError } from 'sequelize';
 import { sequelize, MachineStateLog, DowntimeLog, Abnormality, ProductionSetup } from '../../models/index.js';
-import { RULES, lockOpenSession, eventTime, closeOpenDowntime, stateLabel } from '../machineState.js';
+import { RULES, lockOpenSession, eventTime, closeOpenDowntime, stateLabel, reportContext } from '../machineState.js';
 import { AppError } from '../../utils/helpers.js';
 import { publishState } from '../andon.service.js';
 
@@ -77,6 +77,7 @@ async function saveState(machineId, msg) {
 
       if (rule.downtimeType) {
         await DowntimeLog.create({
+          ...reportContext(session),
           machineId,
           shiftSessionId: session.id,
           type: rule.downtimeType,

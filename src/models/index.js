@@ -138,6 +138,14 @@ export const WorkOrderHistory = sequelize.define('WorkOrderHistory', {
   userId: { type: DataTypes.INTEGER },
 }, { ...common, tableName: 'work_order_histories', updatedAt: false });
 
+// P10: konteks laporan yang disalin ke setiap baris fakta (lihat migrasi
+// 20261221000001). productionDate = tanggal mulai sesi dalam WIB.
+const reportContext = {
+  productionDate: { type: DataTypes.DATEONLY, allowNull: false },
+  shiftId: { type: DataTypes.INTEGER },
+  itemId: { type: DataTypes.INTEGER, allowNull: false },
+};
+
 // Satu kali start shift sampai finish shift untuk satu WO di satu mesin
 export const ShiftSession = sequelize.define('ShiftSession', {
   workOrderId: { type: DataTypes.INTEGER, allowNull: false },
@@ -149,6 +157,7 @@ export const ShiftSession = sequelize.define('ShiftSession', {
   stateSince: { type: DataTypes.DATE, allowNull: false },
   output: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
   lastCycleAt: { type: DataTypes.DATE },
+  ...reportContext,
 }, { ...common, tableName: 'shift_sessions' });
 
 // Satu baris = satu Shoot
@@ -164,6 +173,8 @@ export const ProductionCycle = sequelize.define('ProductionCycle', {
   ctSec: decimal('ctSec', 10),
   // Segmen RUNNING (machine_state_logs) tempat Shoot ini jatuh (P7)
   stateLogId: { type: DataTypes.BIGINT },
+  machineId: { type: DataTypes.INTEGER, allowNull: false },
+  ...reportContext,
 }, { ...common, tableName: 'production_cycles', timestamps: false });
 
 // P7: satu baris = satu keadaan mesin; endedAt kosong = keadaan yang sedang berjalan
@@ -188,6 +199,7 @@ export const DowntimeLog = sequelize.define('DowntimeLog', {
   startedAt: { type: DataTypes.DATE, allowNull: false },
   endedAt: { type: DataTypes.DATE },
   durationSec: decimal('durationSec', 10),
+  ...reportContext,
 }, { ...common, tableName: 'downtime_logs', updatedAt: false });
 
 // P7: input NG dari Playground
@@ -200,6 +212,7 @@ export const DefectLog = sequelize.define('DefectLog', {
   note: { type: DataTypes.STRING(500) },
   reportedBy: { type: DataTypes.INTEGER },
   occurredAt: { type: DataTypes.DATE, allowNull: false },
+  ...reportContext,
 }, { ...common, tableName: 'defect_logs', updatedAt: false });
 
 // P7: Playground mesin itu sedang tersambung (dipakai Andon P9)
@@ -271,6 +284,8 @@ export const OeeShift = sequelize.define('OeeShift', {
   shiftSessionId: { type: DataTypes.INTEGER, allowNull: false, unique: true },
   machineId: { type: DataTypes.INTEGER, allowNull: false },
   productionDate: { type: DataTypes.DATEONLY, allowNull: false },
+  shiftId: { type: DataTypes.INTEGER },
+  itemId: { type: DataTypes.INTEGER, allowNull: false },
   ...totalAttributes,
   ...kpiAttributes,
   lockedAt: { type: DataTypes.DATE, allowNull: false },

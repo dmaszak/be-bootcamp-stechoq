@@ -11,6 +11,8 @@
     "db:seed": "sequelize-cli db:seed:all --options-path sequelize-options.cjs",
     "db:seed:p6": "sequelize-cli db:seed --seed 20261116000001-p6-work-orders.cjs --options-path sequelize-options.cjs",
     "contoh:rencana": "node scripts/buat-contoh-rencana.js",
+    "data:laporan": "node scripts/buat-data-laporan.js",
+    "explain:laporan": "node scripts/explain-laporan.js",
     "db:reset": "sequelize-cli db:migrate:undo:all --options-path sequelize-options.cjs && sequelize-cli db:migrate --options-path sequelize-options.cjs && sequelize-cli db:seed:all --options-path sequelize-options.cjs",
     "test": "vitest run",
     "test:watch": "vitest"

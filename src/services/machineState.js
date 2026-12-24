@@ -31,6 +31,20 @@ export const stateLabel = (state) => MACHINE_STATE_LABELS[state ?? 'IDLE'] ?? st
 export const secondsBetween = (from, to) => Math.max(0, Math.round((to - from) / 10) / 100);
 
 /**
+ * Konteks laporan (P10) yang disalin dari sesi ke setiap baris fakta:
+ * Shoot, jeda, dan NG. Filter laporan lalu cukup membaca kolom tabel itu sendiri.
+ */
+export const reportContext = (session) => ({
+  machineId: session.machineId,
+  productionDate: session.productionDate,
+  shiftId: session.shiftId,
+  itemId: session.itemId,
+});
+
+/** Tanggal dinding WIB ('yyyy-MM-dd') dari sebuah waktu; WIB = UTC+7 tanpa musim. */
+export const wibDate = (at) => new Date(new Date(at).getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
+
+/**
  * Sesi untuk event socket, dikunci sampai transaksi selesai (SELECT … FOR UPDATE).
  * Kunci baris sesi membuat event satu mesin diproses bergiliran, juga bila
  * BE berjalan di lebih dari satu proses.

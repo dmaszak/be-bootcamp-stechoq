@@ -11,6 +11,7 @@ import masterdataRoutes from './routes/masterdata.routes.js';
 import workOrderRoutes from './routes/workOrder.routes.js';
 import monthlyPlanRoutes from './routes/monthlyPlan.routes.js';
 import shiftSessionRoutes from './routes/shiftSession.routes.js';
+import reportRoutes from './routes/report.routes.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 
 // Aplikasi dibuat di berkas terpisah dari server.js agar bisa dipakai tes
@@ -33,6 +34,7 @@ const spec = YAML.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'do
 app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(spec));
 
 app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1/reports', reportRoutes);
 app.use('/api/v1', masterdataRoutes);
 app.use('/api/v1/work-orders', workOrderRoutes);
 app.use('/api/v1/monthly-plans', monthlyPlanRoutes);

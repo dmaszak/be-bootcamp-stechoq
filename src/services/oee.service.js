@@ -137,6 +137,8 @@ export async function lockShift(session, { transaction }) {
     shiftSessionId: session.id,
     machineId: session.machineId,
     productionDate,
+    shiftId: session.shiftId,
+    itemId: session.itemId,
     shiftSec: sec2(shiftSec),
     scheduledBreakSec: sec2(scheduledBreakSec),
     actualBreakSec: sec2(totals.actualBreakSec),

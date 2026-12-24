@@ -190,3 +190,33 @@ Perbedaan dengan usulan di modul FE P09:
 Cakupan angka adalah sesi shift yang sedang berjalan (satu WO di satu mesin). Semua KPI dihitung BE (`computeOee`); FE hanya memformat. Rumus, kamus aturan, dan aturan grafik Planning ada di README bagian P9.
 
 Rencana per jam (`planQty`) = (detik kerja sesi di jam itu − break di jam itu) ÷ CT rencana, dibulatkan ke bawah, jadi jam pertama dan jam berjalan lebih kecil dari jam penuh. `downtimeSec` di keadaan penuh = abnormality + dandori + kelebihan break di atas jadwal shift.
+
+## Laporan Production Analytics (P10)
+
+Semua di `/api/v1/reports`, izin `analytics:read` (Supervisor, Admin). Kontrak lengkap di `/api/docs` (tag **Laporan**). Halaman FE di branch dashboard `feat/p10-production-analytics`.
+
+Filter bersama di setiap laporan dan drill-down (kecuali breakdown):
+
+| Parameter | Isi |
+| --- | --- |
+| `from`, `to` | wajib, `YYYY-MM-DD` tanggal produksi WIB, `from ≤ to`, maksimal 92 hari |
+| `machineIds`, `shiftIds`, `itemIds` | id dipisah koma (`1,2`); kosong = semua |
+| `groupBy` | `day` (bawaan) atau `shift`, hanya produktivitas |
+
+Salah → `400 INVALID_FILTER`, `details` berisi isu per field (`path[0]` = nama parameter). Laporan menjawab `{ data, meta: { filter, generatedAt } }`; drill-down menjawab daftar berhalaman `{ data: [...], meta: { page, limit, total, … } }`.
+
+| Laporan | Drill-down (filter sama + batang yang diklik) | Total meta = angka batang |
+| --- | --- | --- |
+| `GET /productivity` | `GET /productivity/cycles?date=&shiftId=&machineId=` | `meta.total` = `actual`, `meta.ngQty` = `ng` |
+| `GET /defects` (Pareto) | `GET /defects/:defectId/logs` | `meta.totalQty` = `qty` |
+| `GET /downtime` | `GET /downtime/events?type=ABNORMALITY\|SETUP\|BREAK&date=` | `meta.totalMin` = menit segmen |
+| `GET /oee` | `GET /oee/sessions?date=&machineId=` → `GET /oee/sessions/:sessionId/breakdown` | `meta.total` = jumlah shift |
+
+Aturan yang perlu diketahui FE:
+
+- Rasio (`oee`, `availability`, `achievement`, `okRatio`, …) pecahan 0–1 empat desimal; format sekali di FE. **Pengecualian:** `cumulativePct` Pareto dalam persen 0–100 satu desimal.
+- Laporan hanya membaca shift yang sudah finish (KPI terkunci, `oee_shift`). Shift yang sedang berjalan belum muncul; pantau di layar Andon.
+- Parameter drill-down adalah irisan dengan filter: `date` di luar `from–to` atau `machineId` di luar `machineIds` menghasilkan daftar kosong, bukan diabaikan.
+- Delta KPI OEE `null` bila periode sebelumnya (panjang sama, tepat sebelum `from`) tidak punya shift terkunci: jangan tampilkan panah.
+- Breakdown `consistent: false` = data berubah setelah shift dikunci (misalnya NG ditambahkan langsung ke basis data). Tampilkan, jangan disembunyikan.
+- Ekspor Excel dibuat di FE (SheetJS) dari data yang sudah dimuat; BE tidak punya endpoint ekspor.

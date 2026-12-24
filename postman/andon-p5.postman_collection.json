@@ -1,7 +1,7 @@
 {
   "info": {
-    "name": "Andon API · P5–P7",
-    "description": "Kasus uji wajib P5 dan P6. Jalankan berurutan lewat Run collection setelah `npm run db:reset`. Ganti baseUrl di environment untuk staging.",
+    "name": "Andon API · P5–P10",
+    "description": "Kasus uji wajib P5 dan P6. Jalankan berurutan lewat Run collection setelah `npm run db:reset`. Ganti baseUrl di environment untuk staging. Folder 7 (P10) membaca shift yang sudah finish: jalankan `npm run data:laporan` lebih dulu agar laporan berisi.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -2769,6 +2769,262 @@
                 }
               }
             }
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. P10 · Laporan & drill-down",
+      "item": [
+        {
+          "name": "Login Supervisor",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('token_supervisor', pm.response.json().data.accessToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"supervisor@contoh.id\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Filter from > to → 400 INVALID_FILTER",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('INVALID_FILTER', () => pm.expect(pm.response.json().error.code).to.eql('INVALID_FILTER'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/reports/productivity?from=2026-12-20&to=2026-12-14"
+          }
+        },
+        {
+          "name": "Rentang 120 hari → 400 INVALID_FILTER",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('INVALID_FILTER', () => pm.expect(pm.response.json().error.code).to.eql('INVALID_FILTER'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/reports/oee?from=2026-01-01&to=2026-04-30"
+          }
+        },
+        {
+          "name": "Produktivitas per shift",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// 7 hari sampai kemarin (WIB), sama dengan npm run data:laporan",
+                  "const day = (offset) => new Date(Date.now() + 7 * 3600e3 + offset * 864e5).toISOString().slice(0, 10);",
+                  "pm.collectionVariables.set('report_from', day(-7));",
+                  "pm.collectionVariables.set('report_to', day(-1));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const { summary, series } = pm.response.json().data;",
+                  "pm.test('ringkasan = jumlah seri', () => pm.expect(summary.totalActual).to.eql(series.reduce((s, r) => s + r.actual, 0)));",
+                  "if (series[0]) { pm.collectionVariables.set('bar_date', series[0].productionDate); pm.collectionVariables.set('bar_shift', series[0].shiftId); pm.collectionVariables.set('bar_actual', series[0].actual); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/reports/productivity?from={{report_from}}&to={{report_to}}&groupBy=shift"
+          }
+        },
+        {
+          "name": "Drill-down Shoot: total = actual batang",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('meta.total = actual batang', () => pm.expect(pm.response.json().meta.total).to.eql(Number(pm.collectionVariables.get('bar_actual'))));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/reports/productivity/cycles?from={{report_from}}&to={{report_to}}&date={{bar_date}}&shiftId={{bar_shift}}&limit=20"
+          }
+        },
+        {
+          "name": "Pareto NG: kumulatif terakhir 100",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const { series } = pm.response.json().data;",
+                  "if (series.length) pm.test('baris terakhir 100.0', () => pm.expect(series.at(-1).cumulativePct).to.eql(100));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/reports/defects?from={{report_from}}&to={{report_to}}"
+          }
+        },
+        {
+          "name": "Downtime per tanggal",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const { summary } = pm.response.json().data;",
+                  "pm.test('downtime = unplanned + planned', () => pm.expect(summary.downtimeMin).to.be.closeTo(summary.unplannedMin + summary.plannedMin, 0.011));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/reports/downtime?from={{report_from}}&to={{report_to}}"
+          }
+        },
+        {
+          "name": "OEE periode + daftar shift",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const [first] = pm.response.json().data;",
+                  "if (first) pm.collectionVariables.set('report_session', first.sessionId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/reports/oee/sessions?from={{report_from}}&to={{report_to}}&limit=1"
+          }
+        },
+        {
+          "name": "Breakdown OEE: consistent",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('tersimpan = dihitung ulang', () => pm.expect(pm.response.json().data.consistent).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/reports/oee/sessions/{{report_session}}/breakdown"
           }
         }
       ]

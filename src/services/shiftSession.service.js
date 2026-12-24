@@ -2,7 +2,7 @@ import { UniqueConstraintError } from 'sequelize';
 import { sequelize, ShiftSession, WorkOrder, Defect, DefectLog } from '../models/index.js';
 import * as userRepo from '../repositories/user.repository.js';
 import * as workOrderService from './workOrder.service.js';
-import { openFirstLog, closeSessionLogs, sessionTotals } from './machineState.js';
+import { openFirstLog, closeSessionLogs, sessionTotals, reportContext, wibDate } from './machineState.js';
 import * as oeeService from './oee.service.js';
 import { publishState as publishAndonState, publishHourly } from './andon.service.js';
 import { WO_STATUS_LABELS } from '../constants.js';
@@ -79,6 +79,10 @@ export async function start(actor, body) {
         startedAt: now,
         state: 'RUNNING', // keadaan awal setelah start shift: Shoot langsung bisa dikirim
         stateSince: now,
+        // Konteks laporan P10: tanggal produksi = tanggal mulai dalam WIB (sama dengan oee_shift)
+        productionDate: wibDate(now),
+        shiftId: workOrder.shiftId,
+        itemId: workOrder.itemId,
       }, { transaction });
       await openFirstLog(session, { transaction });
 
@@ -172,7 +176,8 @@ export async function reportDefect(actor, id, body) {
     }
 
     const row = await DefectLog.create({
-      shiftSessionId: session.id, machineId: session.machineId, defectId, qty, note, reportedBy: actor.sub, occurredAt: new Date(),
+      ...reportContext(session),
+      shiftSessionId: session.id, defectId, qty, note, reportedBy: actor.sub, occurredAt: new Date(),
     }, { transaction });
     return {
       id: row.id, shiftSessionId: row.shiftSessionId, defectId, qty, note, occurredAt: row.occurredAt, createdAt: row.createdAt,

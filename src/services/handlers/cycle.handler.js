@@ -1,6 +1,6 @@
 import { Op, UniqueConstraintError } from 'sequelize';
 import { sequelize, ProductionCycle, MachineStateLog } from '../../models/index.js';
-import { lockOpenSession, eventTime, stateLabel } from '../machineState.js';
+import { lockOpenSession, eventTime, stateLabel, reportContext } from '../machineState.js';
 import { AppError } from '../../utils/helpers.js';
 import { publishCycle } from '../andon.service.js';
 
@@ -57,6 +57,7 @@ async function saveCycle(machineId, msg) {
 
       const output = session.output + 1;
       await ProductionCycle.create({
+        ...reportContext(session),
         shiftSessionId: session.id, messageId: msg.messageId, occurredAt: at, outputAfter: output, stateLogId: running.id,
       }, { transaction });
       const last = session.lastCycleAt;
